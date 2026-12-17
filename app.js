@@ -1,6 +1,6 @@
 import * as S from "./store.js";
 
-const { R, I, G, K } = window.DATA;
+const { R, I, G, K, P: PR = {}, Z = 0, CD = "" } = window.DATA;
 const RB = Object.fromEntries(R.map((r) => [r.id, r]));
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -45,7 +45,7 @@ const extra = () => S.get("shop", []);
 
 function watchAll() {
   const t = today();
-  ["settings", "pantry", "fridge", "prep", "shop"].forEach(S.watch);
+  ["settings", "pantry", "fridge", "prep", "shop", "prices"].forEach(S.watch);
   [addDays(t, -31), t, addDays(t, 14)].forEach((d) => { S.watch("plan-" + monthKey(d)); S.watch("log-" + monthKey(d)); });
 }
 
@@ -58,6 +58,30 @@ function fmtQ(id, q) {
   const x = q >= 100 ? Math.round(q / 5) * 5 : Math.round(q);
   return x >= 1000 ? (x / 1000).toLocaleString("sr-RS", { maximumFractionDigits: 2 }) + (u === "ml" ? " l" : " kg") : x + " " + u;
 }
+// ───────── cene ─────────
+const priceOver = () => S.get("prices", {});
+function priceOf(id, ov = priceOver()) { const d = PR[id]; if (!d) return null; const o = ov[id]; return { c: o ?? d[0], po: d[1], est: d[2] === "p", izm: o != null && o !== d[0] }; }
+function costQ(id, q, ov) {
+  if (typeof q !== "number") return 0;
+  const p = priceOf(id, ov); if (!p) return 0;
+  const u = unit(id), gk = I[id].gk;
+  if (p.po === "kom") return u === "kom" ? q * p.c : gk ? (q / gk) * p.c : 0;
+  return ((u === "kom" ? q * (gk || 0) : q) / 1000) * p.c;
+}
+function recipeCost(r, por, ov = priceOver()) {
+  let s = 0, z = false;
+  for (const [id, q] of scaled(r, por)) { if (typeof q === "number" && PR[id]) s += costQ(id, q, ov); else z = true; }
+  return s + (z ? Z : 0);
+}
+const porCost = (r, ov) => recipeCost(r, r.porcije, ov) / r.porcije;
+const din = (x) => { const v = x >= 10000 ? Math.round(x / 100) * 100 : x >= 200 ? Math.round(x / 10) * 10 : Math.round(x / 5) * 5; return v.toLocaleString("sr-RS") + " din"; };
+const planCost = (from, days, ov = priceOver()) => { let s = 0; for (let i = 0; i < days; i++) for (const sl of Object.values(planOf(addDays(from, i)))) if (RB[sl.r]) s += recipeCost(RB[sl.r], sl.por, ov); return s; };
+const prepCost = (ov = priceOver()) => prep().filter((b) => !b.done && RB[b.r]).reduce((a, b) => a + recipeCost(RB[b.r], b.por, ov), 0);
+function avgDay(ov = priceOver()) { // prosečan dan za dvoje: doručak + ručak + večera, po jedna porcija svako
+  const avg = (k) => { const L = R.filter((r) => r.kat === k); return L.reduce((a, r) => a + porCost(r, ov), 0) / L.length; };
+  return 2 * (avg("dorucak") + avg("rucak") + avg("vecera"));
+}
+
 const roundUp = (id, q) => unit(id) === "kom" ? Math.ceil(q - 0.01) : q < 50 ? Math.ceil(q / 5) * 5 : Math.ceil(q / 10) * 10;
 const scaled = (r, por) => r.sastojci.map(([id, q, nap]) => [id, typeof q === "number" ? (q * por) / r.porcije : q, nap]);
 
@@ -92,6 +116,8 @@ function eat(fid, ids, d = today()) {
 }
 
 // ───────── prikaz ─────────
+let priceOpen = false;
+document.addEventListener("toggle", (e) => { if (e.target.id === "pricebox") priceOpen = e.target.open; }, true);
 let view = "plan", selDay = today(), recKat = "sve", recQ = "", shopRange = 3, calP = null, calView = "dan";
 const imgUrl = (r, w = 480) => (r.foto?.src ? r.foto.src.replace("width=800", "width=" + w) : "");
 const pic = (r, cls = "", w) => { const u = imgUrl(r, w); return u ? `<img class="${cls}" src="${esc(u)}" alt="" loading="lazy" onerror="this.replaceWith(Object.assign(document.createElement('div'),{className:'noimg ${cls}',textContent:'${esc(r.naziv[0])}'}))">` : `<div class="noimg ${cls}">${esc(r.naziv[0])}</div>`; };
@@ -124,7 +150,7 @@ function vPlan() {
     if (!s) return `<div class="box row"><div class="sp"><b>${l}</b><div class="mut">Još nije izabrano</div></div><button class="btn sec" data-act="pick" data-slot="${k}">Izaberi</button></div>`;
     const r = RB[s.r];
     if (!r) return "";
-    return `<div class="box"><div class="slot">${pic(r, "", 240)}<div class="t"><small>${l}</small><b>${esc(r.naziv)}</b><span class="tag">${r.kcal} kcal</span> <span class="mut">${r.vreme} min</span> ${s.done ? '<span class="tag ok">Skuvano</span>' : ""}</div></div>
+    return `<div class="box"><div class="slot">${pic(r, "", 240)}<div class="t"><small>${l}</small><b>${esc(r.naziv)}</b><span class="tag">${r.kcal} kcal</span> <span class="mut">${r.vreme} min · ~${din(recipeCost(r, s.por))}</span> ${s.done ? '<span class="tag ok">Skuvano</span>' : ""}</div></div>
       <div class="row" style="margin-top:10px"><div class="stp"><button data-act="por" data-slot="${k}" data-v="-1" aria-label="Manje porcija">−</button><output>${s.por}</output><button data-act="por" data-slot="${k}" data-v="1" aria-label="Više porcija">+</button></div><span class="mut">porcija</span><span class="sp"></span>
       <button class="btn ghost sm" data-act="open" data-r="${r.id}" data-por="${s.por}">Recept</button>
       ${s.done ? "" : `<button class="btn sm" data-act="cookslot" data-slot="${k}">Skuvano</button>`}
@@ -132,7 +158,9 @@ function vPlan() {
   }).join("");
   const need = shoppingList(1, selDay);
   const fr = fridge();
+  const dc = planCost(selDay, 1);
   return `<h2>${dayLabel(selDay)}</h2><div class="days">${strip}</div>
+  ${dc ? `<p class="mut" style="margin:0 0 10px">Cena namirnica za ovaj dan: <b>~${din(dc)}</b></p>` : ""}
   ${need.length ? `<div class="box row"><div class="sp"><b>Za ${selDay === t ? "danas" : "ovaj dan"} treba kupiti ${need.length} ${need.length === 1 ? "stvar" : "stvari"}</b><div class="mut">${esc(need.slice(0, 4).map((x) => x.n).join(", "))}${need.length > 4 ? "…" : ""}</div></div><button class="btn sec" data-tab="kupovina">Spisak</button></div>` : ""}
   ${slots}
   ${fr.length ? `<h3>U frižideru</h3>${fr.map(fridgeRow).join("")}` : ""}`;
@@ -147,7 +175,7 @@ function vRecepti() {
   <div class="chips">${[["sve", "Sve"], ...Object.entries(K)].map(([k, l]) => `<button data-act="kat" data-k="${k}" aria-pressed="${recKat === k}">${l}</button>`).join("")}</div>
   <div class="grid">${L.map(card).join("") || '<p class="empty">Nema recepata za ovu pretragu.</p>'}</div>`;
 }
-const card = (r) => `<button class="card" data-act="open" data-r="${r.id}">${pic(r)}<div class="cb"><b>${esc(r.naziv)}</b><div class="row"><span class="tag">${r.kcal} kcal</span><span>${r.p} g prot.</span><span>${r.vreme >= 60 ? Math.round(r.vreme / 6) / 10 + " h" : r.vreme + " min"}</span></div></div></button>`;
+const card = (r) => `<button class="card" data-act="open" data-r="${r.id}">${pic(r)}<div class="cb"><b>${esc(r.naziv)}</b><div class="row"><span class="tag">${r.kcal} kcal</span><span>${r.p} g prot.</span><span>${r.vreme >= 60 ? Math.round(r.vreme / 6) / 10 + " h" : r.vreme + " min"}</span></div><div class="mut" style="font-size:13px;margin-top:2px">~${din(porCost(r))} po porciji</div></div></button>`;
 
 // KUPOVINA
 function shoppingList(days, from = today()) {
@@ -159,7 +187,7 @@ function shoppingList(days, from = today()) {
   for (const [id, q] of Object.entries(need)) {
     if (q === "zacin") { if (!p[id]) out.push({ id, n: I[id].n, q: null, txt: "nemamo" }); continue; }
     const miss = q - (p[id] || 0);
-    if (miss > 0.01) { const rq = roundUp(id, miss); out.push({ id, n: I[id].n, q: rq, txt: fmtQ(id, rq) }); }
+    if (miss > 0.01) { const rq = roundUp(id, miss); out.push({ id, n: I[id].n, q: rq, txt: fmtQ(id, rq), c: costQ(id, rq) }); }
   }
   const GO = Object.keys(G);
   return out.sort((a, b) => GO.indexOf(I[a.id].g) - GO.indexOf(I[b.id].g) || a.n.localeCompare(b.n, "sr"));
@@ -168,11 +196,24 @@ function vKupovina() {
   const L = shoppingList(shopRange);
   const ex = extra();
   let lastG = "";
-  const rows = L.map((x) => { const g = I[x.id].g; const h = g !== lastG ? `<li class="grp">${G[g]}</li>` : ""; lastG = g; return h + `<li><input type="checkbox" data-act="buy" data-id="${x.id}" data-q="${x.q ?? ""}" aria-label="Kupljeno: ${esc(x.n)}"><span class="n sp">${esc(x.n)}</span><span class="qty">${esc(x.txt)}</span></li>`; }).join("");
+  const rows = L.map((x) => { const g = I[x.id].g; const h = g !== lastG ? `<li class="grp">${G[g]}</li>` : ""; lastG = g; return h + `<li><input type="checkbox" data-act="buy" data-id="${x.id}" data-q="${x.q ?? ""}" aria-label="Kupljeno: ${esc(x.n)}"><span class="n sp">${esc(x.n)}</span><span class="qty">${esc(x.txt)}</span><span class="mut pc">${x.c ? "~" + din(x.c) : ""}</span></li>`; }).join("");
+  const tot = L.reduce((a, x) => a + (x.c || 0), 0) + (L.some((x) => x.q === null) ? Z : 0);
+  const ov = priceOver();
+  const wk = planCost(today(), 7, ov) + prepCost(ov), ad = avgDay(ov);
+  const priceRows = Object.keys(PR).filter((id) => I[id]).sort((a, b) => Object.keys(G).indexOf(I[a].g) - Object.keys(G).indexOf(I[b].g) || I[a].n.localeCompare(I[b].n, "sr")).map((id) => { const p = priceOf(id, ov);
+    return `<li><span class="n sp">${esc(I[id].n)}${p.est ? ' <span class="mut">(procena)</span>' : ""}${p.izm ? ' <span class="tag">izmenjeno</span>' : ""}</span><input type="number" class="qin" inputmode="numeric" min="0" step="any" data-act="price" data-id="${id}" value="${p.c}" aria-label="Cena ${esc(I[id].n)}"><span class="mut" style="width:52px">din/${p.po}</span></li>`; }).join("");
   return `<h2>Kupovina</h2>
   <div class="row" style="margin-bottom:10px"><div class="seg">${[[1, "Danas"], [3, "3 dana"], [7, "Nedelja + meal prep"]].map(([v, l]) => `<button data-act="range" data-v="${v}" aria-pressed="${shopRange === v}">${l}</button>`).join("")}</div></div>
   <p class="mut">Spisak pravi aplikacija od izabranih obroka i onoga što već imamo u ostavi. Kad štikliraš, namirnica se dodaje u ostavu.</p>
+  ${L.length ? `<div class="box row"><b class="sp">Procena za ovaj spisak</b><span class="big" style="font-size:22px">~${din(tot)}</span></div>` : ""}
   <div class="box">${L.length ? `<ul class="list">${rows}</ul>` : '<p class="empty">Sve što treba već imamo kod kuće.</p>'}</div>
+  <h3>Budžet za hranu</h3>
+  <div class="box"><ul class="list">
+  <li><span class="sp">Plan za narednih 7 dana + meal prep<div class="mut">sve namirnice, bez obzira šta je u ostavi</div></span><b class="qty">~${din(wk)}</b></li>
+  <li><span class="sp">Prosečan dan za vas dvoje<div class="mut">doručak, ručak i večera iz aplikacije, po jedna porcija za svakog</div></span><b class="qty">~${din(ad)}</b></li>
+  <li><span class="sp">Okvirno nedeljno / mesečno</span><b class="qty">~${din(ad * 7)} / ~${din(ad * 30)}</b></li></ul>
+  <p class="mut" style="margin:8px 0 0">Cene su uobičajene cene iz više radnji (Maxi, Univerexport, Idea, Lidl i druge) sa Cenoteke (${esc(CD)}), okvirno. Za začine se računa ${Z} din po receptu. Pakovanja se kupuju cela, pa prva kupovina ume da bude skuplja.</p></div>
+  <details class="box" id="pricebox" ${priceOpen ? "open" : ""}><summary><b>Izmeni cene namirnica</b> <span class="mut">(važi za oboje)</span></summary><ul class="list">${priceRows}</ul>${Object.keys(ov).length ? '<button class="btn ghost sm" data-act="pricereset" style="margin-top:8px">Vrati sve cene sa Cenoteke</button>' : ""}</details>
   <h3>Dodatno za kupiti</h3>
   <div class="box"><form class="row" id="exform"><input type="text" id="exin" class="sp" placeholder="npr. deterdžent, kafa"><button class="btn">Dodaj</button></form>
   ${ex.length ? `<ul class="list">${ex.map((e) => `<li class="${e.done ? "done" : ""}"><input type="checkbox" data-act="exdone" data-id="${e.id}" ${e.done ? "checked" : ""} aria-label="Kupljeno"><span class="n sp">${esc(e.t)}</span><button class="btn ghost sm" data-act="exdel" data-id="${e.id}" aria-label="Obriši">✕</button></li>`).join("")}</ul>` : ""}</div>`;
@@ -196,10 +237,10 @@ function vPrep() {
   const b = prep(), fr = fridge();
   const tot = b.filter((x) => !x.done).reduce((a, x) => a + x.por, 0);
   return `<h2>Meal prep za nedelju</h2><p class="mut">Izaberi šta kuvaš za vikend i koliko porcija. Za oboje, 5 dana, ručak i večera to je 20 porcija. Sastojci idu na spisak "Nedelja + meal prep", a skuvane porcije u frižider.</p>
-  ${b.map((x) => { const r = RB[x.r]; if (!r) return ""; return `<div class="box"><div class="slot">${pic(r, "", 240)}<div class="t"><b>${esc(r.naziv)}</b><span class="mut">${r.kcal} kcal po porciji · ${r.mp.cuvanje}</span> ${x.done ? '<span class="tag ok">Skuvano</span>' : ""}</div></div>
+  ${b.map((x) => { const r = RB[x.r]; if (!r) return ""; return `<div class="box"><div class="slot">${pic(r, "", 240)}<div class="t"><b>${esc(r.naziv)}</b><span class="mut">${r.kcal} kcal po porciji · ~${din(recipeCost(r, x.por))} za ${x.por} porcija · ${r.mp.cuvanje}</span> ${x.done ? '<span class="tag ok">Skuvano</span>' : ""}</div></div>
   <div class="row" style="margin-top:10px">${x.done ? "" : `<div class="stp"><button data-act="ppor" data-id="${x.id}" data-v="-1" aria-label="Manje">−</button><output>${x.por}</output><button data-act="ppor" data-id="${x.id}" data-v="1" aria-label="Više">+</button></div><span class="mut">porcija</span>`}<span class="sp"></span>
   <button class="btn ghost sm" data-act="open" data-r="${r.id}" data-por="${x.por}">Recept</button>${x.done ? "" : `<button class="btn sm" data-act="cookprep" data-id="${x.id}">Skuvano</button>`}<button class="btn ghost sm" data-act="pdelb" data-id="${x.id}" aria-label="Ukloni">✕</button></div></div>`; }).join("")}
-  <div class="row"><button class="btn" data-act="pickprep">Dodaj recept</button>${tot ? `<span class="mut">${tot} porcija ukupno</span>` : ""}<span class="sp"></span>${b.some((x) => x.done) ? '<button class="btn ghost sm" data-act="prepclear">Očisti skuvano</button>' : ""}</div>
+  <div class="row"><button class="btn" data-act="pickprep">Dodaj recept</button>${tot ? `<span class="mut">${tot} porcija ukupno · ~${din(prepCost())}</span>` : ""}<span class="sp"></span>${b.some((x) => x.done) ? '<button class="btn ghost sm" data-act="prepclear">Očisti skuvano</button>' : ""}</div>
   <h3>U frižideru</h3>${fr.length ? fr.map(fridgeRow).join("") : '<p class="empty">Frižider je prazan.</p>'}`;
 }
 
@@ -252,8 +293,9 @@ function drawRecipe() {
   <h2>${esc(r.naziv)}</h2><div>${esc(r.opis)}</div>
   <div class="macro"><div><b>${r.kcal}</b><span>kcal/porcija</span></div><div><b>${r.p} g</b><span>proteini</span></div><div><b>${r.uh} g</b><span>ugl. hidrati</span></div><div><b>${r.m} g</b><span>masti</span></div></div>
   <div class="row"><div class="stp"><button data-act="dpor" data-v="-1" aria-label="Manje porcija">−</button><output>${dPor}</output><button data-act="dpor" data-v="1" aria-label="Više porcija">+</button></div><span class="mut">porcija · ${r.vreme} min</span></div>
+  <div class="box row" style="margin-top:12px"><div class="sp"><b>Cena namirnica: ~${din(recipeCost(r, dPor))}</b><div class="mut">~${din(recipeCost(r, dPor) / dPor)} po porciji · cene sa Cenoteke, okvirno</div></div></div>
   <div class="row" style="margin:12px 0"><button class="btn" data-act="toplan">Dodaj u plan</button><button class="btn sec" data-act="toprep">Dodaj u meal prep</button></div>
-  <h3>Sastojci</h3><ul class="list">${scaled(r, dPor).map(([id, q, nap]) => `<li><span class="sp">${esc(I[id].n)}${nap ? ` <span class="mut">(${esc(nap)})</span>` : ""}</span><span class="qty">${esc(fmtQ(id, q))}</span></li>`).join("")}</ul>
+  <h3>Sastojci</h3><ul class="list">${scaled(r, dPor).map(([id, q, nap]) => `<li><span class="sp">${esc(I[id].n)}${nap ? ` <span class="mut">(${esc(nap)})</span>` : ""}</span><span class="qty">${esc(fmtQ(id, q))}</span><span class="mut pc">${typeof q === "number" && PR[id] ? "~" + din(costQ(id, q)) : ""}</span></li>`).join("")}</ul>
   <h3>Priprema</h3><ol>${r.koraci.map((k) => `<li>${esc(k)}</li>`).join("")}</ol>
   <h3>Čuvanje</h3><p>${esc(r.mp.cuvanje)} ${esc(r.mp.saveti || "")}</p>
   <p class="mut">Izvor: <a href="${esc(r.izvor.url)}" target="_blank" rel="noopener">${esc(r.izvor.naziv)}</a>${r.foto?.strana ? ` · Foto: <a href="${esc(r.foto.strana)}" target="_blank" rel="noopener">${esc(r.foto.autor)}, ${esc(r.foto.licenca)}</a>` : ""}</p></div>`);
@@ -322,6 +364,7 @@ document.addEventListener("click", (e) => {
     case "cookprep": { const x = prep().find((y) => y.id === D.id); cook(x.r, x.por); S.set("prep", prep().map((y) => (y.id === D.id ? { ...y, done: true } : y))); break; }
     case "pdelb": S.set("prep", prep().filter((x) => x.id !== D.id)); break;
     case "prepclear": S.set("prep", prep().filter((x) => !x.done)); break;
+    case "pricereset": S.set("prices", {}); toast("Cene vraćene na Cenoteka cene"); break;
     case "calp": calP = D.id; break;
     case "calv": calView = D.v; break;
     case "cday": selDay = addDays(selDay, +D.v); break;
@@ -350,6 +393,7 @@ document.addEventListener("submit", (e) => {
 document.addEventListener("change", (e) => {
   const t = e.target;
   if (t.dataset.act === "pq") { const p = structuredClone(pantry()); const v = parseFloat(t.value); if (!isNaN(v)) { p[t.dataset.id] = Math.max(0, v); S.set("pantry", p); } }
+  if (t.dataset.act === "price") { const v = parseFloat(t.value); if (v >= 0) { const o = { ...priceOver() }; if (v === PR[t.dataset.id][0]) delete o[t.dataset.id]; else o[t.dataset.id] = v; S.set("prices", o); toast(`Cena sačuvana: ${I[t.dataset.id].n}`); const y = scrollY; render(); scrollTo(0, y); } }
   if (t.id === "goal") { const v = parseInt(t.value); if (v >= 500) { const s = structuredClone(settings()); s.people.find((p) => p.id === calP).cilj = v; S.set("settings", s); render(); } }
   if (t.id === "pname") { const v = t.value.trim(); if (v) { const s = structuredClone(settings()); s.people.find((p) => p.id === calP).ime = v; S.set("settings", s); render(); } }
 });
